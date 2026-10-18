@@ -124,12 +124,28 @@ def _placeholders(text):
     return set(_PLACEHOLDER_RE.findall(text))
 
 
+def _placeholder_seq(text):
+    return _PLACEHOLDER_RE.findall(text)
+
+
 def _preserved(original, translated):
-    return _placeholders(original) <= _placeholders(translated)
+    return _placeholder_seq(original) == _placeholder_seq(translated)
 
 
 def _missing_placeholders(original, translated):
     return sorted(_placeholders(original) - _placeholders(translated), key=int)
+
+
+def _placeholder_error(original, translated):
+    src = _placeholder_seq(original)
+    out = _placeholder_seq(translated)
+    missing = [t for t in src if out.count(t) < src.count(t)]
+    extra = [t for t in out if src.count(t) < out.count(t)]
+    if missing:
+        return f"placeholders ausentes ({', '.join(missing)})"
+    if extra:
+        return f"placeholders repetidos ({', '.join(sorted(set(extra), key=lambda x: int(x.strip('[]'))))})"
+    return "ordem dos placeholders alterada"
 
 
 def translate_chunk(client, chunk, batch_attempts=3):
@@ -142,9 +158,8 @@ def translate_chunk(client, chunk, batch_attempts=3):
             if all(_preserved(o, t) for o, t in zip(items, out)):
                 return out
             for o, t in zip(items, out):
-                miss = _missing_placeholders(o, t)
-                if miss:
-                    batch_errors.append(f"placeholders ausentes ({', '.join(miss)}): {t[:60]!r}")
+                if not _preserved(o, t):
+                    batch_errors.append(f"{_placeholder_error(o, t)}: {t[:60]!r}")
         except TranslationError as e:
             batch_errors.append(str(e))
 
@@ -184,11 +199,11 @@ def _translate_item(client, piece, attempts):
             errors.append(str(e))
             continue
         miss = _missing_placeholders(text, t)
-        if not miss:
+        if not miss and _preserved(text, t):
             return t, t, errors
         if best_missing is None or len(miss) < len(best_missing):
             best, best_missing = t, miss
-        errors.append(f"placeholders ausentes ({', '.join(miss)}): {t[:60]!r}")
+        errors.append(f"{_placeholder_error(text, t)}: {t[:60]!r}")
     return None, best, errors
 
 
