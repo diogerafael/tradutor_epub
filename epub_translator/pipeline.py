@@ -1,11 +1,12 @@
-import json
+import os
+import tempfile
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from . import epub_io
-from .api import DeepSeekClient, TranslationError, translate_chunk
-from .cache import Cache, cache_key, chunk_hash
+from .api import DeepSeekClient, TranslationError, translate_chunk, valid_translation
+from .cache import Cache, cache_key, chunk_hash, context_hash
 from .glossary import load_glossary, render
 from .html import (
     chunk_pieces,
@@ -67,7 +68,7 @@ def _translate_one_chunk(name, ci, key, expected_hash, chunk, client, cache):
         return [p["masked"] for p in chunk], f"{name} (chunk {ci}): {e}"
 
 
-def translate_chunks(name, chunks, client, cache, stats, workers=1, dry_run=False,
+def translate_chunks(name, chunks, client, cache, stats, context, workers=1, dry_run=False,
                      retry_rounds=2):
     """Traduz os chunks de um arquivo, reaproveitando o cache.
 
@@ -81,14 +82,17 @@ def translate_chunks(name, chunks, client, cache, stats, workers=1, dry_run=Fals
 
     for ci, chunk in enumerate(chunks):
         key = cache_key(name, ci)
-        h = chunk_hash(chunk)
+        h = chunk_hash(chunk, context)
         cached = cache.load(key)
-        if cached and cached.get("input_hash") == h and len(cached.get("items", [])) == len(chunk):
+        items = cached.get("items") if isinstance(cached, dict) else None
+        if (isinstance(items, list) and cached.get("input_hash") == h
+                and len(items) == len(chunk)
+                and all(valid_translation(p["masked"], t) for p, t in zip(chunk, items))):
             results[ci] = cached["items"]
             stats["chunks_cached"] += 1
         elif dry_run:
             results[ci] = [p["masked"] for p in chunk]
-            stats["chunks_translated"] += 1
+            stats["chunks_pending"] += 1
         else:
             pending.append((ci, key, h, chunk))
 
@@ -148,9 +152,10 @@ def translate(zf, content_files, cfg, out_path=None, dry_run=False, workers=1,
               retry_rounds=2):
     prompt_text, glossary_text, _ = load_context(cfg)
     client = None if dry_run else DeepSeekClient(cfg, glossary_text, prompt_text)
+    context = context_hash(cfg, prompt_text, glossary_text)
     cache = Cache(cfg.cache_dir)
     translated = {}
-    stats = {"chunks_cached": 0, "chunks_translated": 0, "chunks_failed": 0,
+    stats = {"chunks_pending": 0, "chunks_cached": 0, "chunks_translated": 0, "chunks_failed": 0,
              "chunks_recovered": 0, "segments": 0, "errors": []}
 
     for name in content_files:
@@ -165,7 +170,7 @@ def translate(zf, content_files, cfg, out_path=None, dry_run=False, workers=1,
         chunks = chunk_pieces(pieces, cfg.MAX_CHUNK_TOKENS)
         stats["segments"] += len(doc["segs"])
 
-        results = translate_chunks(name, chunks, client, cache, stats,
+        results = translate_chunks(name, chunks, client, cache, stats, context,
                                    workers=workers, dry_run=dry_run,
                                    retry_rounds=retry_rounds)
 
@@ -180,9 +185,12 @@ def translate(zf, content_files, cfg, out_path=None, dry_run=False, workers=1,
         translated[name] = reconstruct(doc).encode("utf-8")
 
     if not dry_run and out_path:
-        epub_io.write_epub(zf, translated, out_path)
-        img_count = epub_io.validate_images(zf, out_path)
-        stats["images_validated"] = img_count
+        directory = os.path.dirname(os.path.abspath(out_path))
+        with tempfile.TemporaryDirectory(dir=directory) as tmp:
+            candidate = os.path.join(tmp, "book.epub")
+            epub_io.write_epub(zf, translated, candidate)
+            stats["images_validated"] = epub_io.validate_images(zf, candidate)
+            os.replace(candidate, out_path)
 
     return translated, stats
 

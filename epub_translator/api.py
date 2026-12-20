@@ -76,7 +76,7 @@ class DeepSeekClient:
                     continue
                 raise TranslationError(f"HTTP {e.code}: {body}") from e
             except (urllib.error.URLError, TimeoutError, ConnectionError,
-                    socket.timeout, OSError) as e:
+                    socket.timeout, OSError, ValueError) as e:
                 last = f"{type(e).__name__}: {e}"
                 self._sleep(attempt)
                 continue
@@ -93,7 +93,13 @@ class DeepSeekClient:
             payload["response_format"] = {"type": "json_object"}
         resp = self._post(payload)
         try:
-            return resp["choices"][0]["message"]["content"]
+            choice = resp["choices"][0]
+            content = choice["message"]["content"]
+            if choice.get("finish_reason") == "length":
+                raise TranslationError("resposta truncada")
+            if not isinstance(content, str) or not content.strip():
+                raise TranslationError("conteudo vazio ou invalido")
+            return content
         except (KeyError, IndexError, TypeError) as e:
             raise TranslationError(f"resposta inesperada: {resp}") from e
 
@@ -117,6 +123,8 @@ class DeepSeekClient:
         translations = parsed.get("translations")
         if not isinstance(translations, list) or len(translations) != len(items):
             raise TranslationError("numero de traducoes nao confere")
+        if not all(has_text(o, t) for o, t in zip(items, translations)):
+            raise TranslationError("traducao vazia ou invalida")
         return translations
 
 
@@ -126,6 +134,16 @@ def _placeholders(text):
 
 def _placeholder_seq(text):
     return _PLACEHOLDER_RE.findall(text)
+
+
+def has_text(original, translated):
+    return (isinstance(translated, str) and bool(translated.strip())
+            and (not _PLACEHOLDER_RE.sub("", original).strip()
+                 or bool(_PLACEHOLDER_RE.sub("", translated).strip())))
+
+
+def valid_translation(original, translated):
+    return has_text(original, translated) and _preserved(original, translated)
 
 
 def _preserved(original, translated):
@@ -197,6 +215,9 @@ def _translate_item(client, piece, attempts):
             t = client.translate_one(text)
         except TranslationError as e:
             errors.append(str(e))
+            continue
+        if not has_text(text, t):
+            errors.append("traducao vazia ou invalida")
             continue
         miss = _missing_placeholders(text, t)
         if not miss and _preserved(text, t):
@@ -304,7 +325,7 @@ def _reinsert_tokens(source_masked, translation):
         last = m.end()
     total_src = visible_src + len(source_masked[last:])
     if not tokens:
-        return translation
+        return None
 
     plain = _PLACEHOLDER_RE.sub("", translation)
     n = len(plain)

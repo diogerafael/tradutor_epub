@@ -29,8 +29,14 @@ class Cache:
         os.replace(tmp, p)
 
 
-def chunk_hash(chunk):
-    h = hashlib.sha256()
+def context_hash(cfg, prompt, glossary):
+    settings = [cfg.base_url, cfg.endpoint, cfg.model, cfg.temperature,
+                cfg.source_lang, cfg.target_lang, prompt, glossary]
+    return hashlib.sha256(json.dumps(settings).encode()).digest()
+
+
+def chunk_hash(chunk, context):
+    h = hashlib.sha256(context)
     for p in chunk:
         h.update(p["masked"].encode("utf-8"))
         h.update(b"\x00")

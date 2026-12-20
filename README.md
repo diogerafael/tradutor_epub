@@ -54,7 +54,7 @@ python translator.py translate -i "livro.epub" -j 4
 | `-o`, `--output` | EPUB de saída (padrão: `<nome>.pt-BR.epub`) |
 | `-c`, `--config` | Arquivo de configuração (padrão: `config.json`) |
 | `--limit N` | Processa apenas os N primeiros arquivos de conteúdo |
-| `--report ARQ` | Salva o relatório de planejamento em JSON |
+| `--report ARQ` | Salva o planejamento em JSON e, em `translate`, as estatísticas e os erros em `stats` |
 | `--dry-run` | Não chama a API e não grava o EPUB |
 | `--workers N`, `-j N` | Traduz N chunks em paralelo dentro do mesmo livro (padrão: 1) |
 | `--retry-rounds N` | Rodadas extras para chunks que falharam (padrão: `retry_rounds`, 2) |
@@ -125,13 +125,21 @@ value object = objeto de valor
 ## Cache
 
 Cada chunk traduzido é gravado em `.cache/<arquivo>_chunk_NNN.json` com um hash do conteúdo
-mascarado. Reprocessar o mesmo livro reaproveita o cache e não chama a API de novo; se o
+mascarado e do contexto (modelo, servidor, temperatura, idiomas, prompt e glossário).
+A primeira execução após esta atualização ignora o cache antigo e pode gerar custos de API.
+Use `translate --dry-run` para conferir os chunks pendentes antes de traduzir.
+
+Reprocessar o mesmo livro reaproveita o cache e não chama a API de novo; se o
 texto de origem mudar, o hash diverge e o chunk é retraduzido. O cache é seguro para apagar a
 qualquer momento (ao custo de retraduzir) e nunca é versionado.
 
 Com `--workers N`, os chunks pendentes de um mesmo arquivo são enviados em paralelo. As
 chaves de cache são únicas nesse escopo, então não há corrida na escrita; livros
 diferentes continuam sendo processados em sequência.
+
+Se ainda houver chunks com falha após as tentativas, o tradutor mantém os trechos
+originais, salva o EPUB parcial e retorna código 2. Confira `stats.errors` no relatório.
+O EPUB de destino só é substituído após a validação das imagens.
 
 ## Estrutura
 
